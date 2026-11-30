@@ -5,12 +5,13 @@ import {
   NestFastifyApplication,
 } from '@nestjs/platform-fastify';
 import { AppModule } from './app.module';
-import { HttpExceptionFilter } from './common/http-exception.filter';
 import 'dotenv/config';
 import { ConfigService } from '@nestjs/config';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { Logger } from 'nestjs-pino';
 import { randomUUID } from 'node:crypto';
+import { MetricsService } from './metrics/metrics.service';
+import type { FastifyRequest } from 'fastify';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestFastifyApplication>(
@@ -24,9 +25,12 @@ async function bootstrap() {
     },
   );
 
+  // Structured logging
   app.useLogger(app.get(Logger));
+
   const fastify = app.getHttpAdapter().getInstance();
 
+  // Request ID and correlation ID
   fastify.addHook('onRequest', (request, reply, done) => {
     const incomingCorrelationId = request.headers['x-correlation-id'];
 
@@ -43,6 +47,8 @@ async function bootstrap() {
 
     done();
   });
+
+  // Swagger documentation
   const swaggerConfig = new DocumentBuilder()
     .setTitle('Task Management API')
     .setDescription('API for task management')
@@ -62,22 +68,86 @@ async function bootstrap() {
       persistAuthorization: true,
     },
   });
+
+  // Global validation
   app.useGlobalPipes(
     new ValidationPipe({
-      whitelist: true, // Strips properties not defined in the DTO
-      forbidNonWhitelisted: true, // Rejects unknown extra fields with 400 Bad Request
-      transform: true, // Converts payloads into DTO class instances (and primitives when possible)
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
     }),
   );
-  app.useGlobalFilters(new HttpExceptionFilter());
+
+  // Global exception filters are registered in AppModule
+  // using APP_FILTER for dependency injection.
+
   const configService = app.get(ConfigService);
+
+  // CORS configuration
   app.enableCors({
     origin: configService.get<string>('FRONTEND_URL'),
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
     credentials: true,
     exposedHeaders: ['x-request-id', 'x-correlation-id'],
   });
-  // Note: Fastify defaults to 127.0.0.1; pass '0.0.0.0' if running in Docker/containers
+  const metricsService = app.get(MetricsService);
+
+  const requestStartTimes = new WeakMap<FastifyRequest, bigint>();
+
+  fastify.addHook('onRequest', (request, reply, done) => {
+    const route = request.routeOptions?.url;
+
+    if (route === '/metrics' || route === '/health') {
+      return done();
+    }
+
+    requestStartTimes.set(request, process.hrtime.bigint());
+
+    metricsService.incrementActiveRequests();
+
+    done();
+  });
+
+  fastify.addHook('onResponse', (request, reply, done) => {
+    const startTime = requestStartTimes.get(request);
+
+    if (startTime !== undefined) {
+      const durationSeconds = Number(process.hrtime.bigint() - startTime) / 1e9;
+
+      const route = request.routeOptions?.url ?? 'unknown';
+
+      metricsService.recordHttpRequest(
+        request.method,
+        route,
+        reply.statusCode,
+        durationSeconds,
+      );
+
+      metricsService.decrementActiveRequests();
+
+      requestStartTimes.delete(request);
+    }
+
+    done();
+  });
+
+  fastify.addHook('onRequestAbort', (request, done) => {
+    if (requestStartTimes.delete(request)) {
+      metricsService.decrementActiveRequests();
+    }
+
+    done();
+  });
+
+  fastify.addHook('onTimeout', (request, reply, done) => {
+    if (requestStartTimes.delete(request)) {
+      metricsService.decrementActiveRequests();
+    }
+
+    done();
+  });
+  // Start application
   await app.listen(process.env.PORT ?? 3000, '0.0.0.0');
 }
+
 bootstrap();

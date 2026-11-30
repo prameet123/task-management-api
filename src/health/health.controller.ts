@@ -1,4 +1,3 @@
-
 import { Controller, Get } from '@nestjs/common';
 import {
   HealthCheck,
@@ -6,7 +5,7 @@ import {
   PrismaHealthIndicator,
 } from '@nestjs/terminus';
 import { PrismaService } from '../prisma/prisma.service';
-
+import { SkipThrottle } from '@nestjs/throttler';
 @Controller('health')
 export class HealthController {
   constructor(
@@ -17,6 +16,7 @@ export class HealthController {
 
   @Get()
   @HealthCheck()
+  @SkipThrottle()
   check() {
     return this.health.check([
       () => this.prisma.pingCheck('database', this.prismaService),

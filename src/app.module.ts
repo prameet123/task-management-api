@@ -1,19 +1,21 @@
-import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
+import { LoggerModule } from 'nestjs-pino';
+import * as Joi from 'joi';
+
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { UsersModule } from './users/users.module';
 import { AuthModule } from './auth/auth.module';
 import { TasksModule } from './tasks/tasks.module';
-import { LoggerMiddleware } from './common/middleware/logger.middleware';
-import { APP_FILTER } from '@nestjs/core';
-import { PrismaExceptionFilter } from './common/filters/prisma-exception.filter';
-import { ThrottlerModule } from '@nestjs/throttler';
-import { APP_GUARD } from '@nestjs/core';
-import { ThrottlerGuard } from '@nestjs/throttler';
 import { HealthModule } from './health/health.module';
-import * as Joi from 'joi';
-import { LoggerModule } from 'nestjs-pino';
+
+import { HttpExceptionFilter } from './common/http-exception.filter';
+import { PrismaExceptionFilter } from './common/filters/prisma-exception.filter';
+import { MetricsModule } from './metrics/metrics.module';
+import { RedisModule } from './redis/redis.module';
 
 @Module({
   imports: [
@@ -27,26 +29,70 @@ import { LoggerModule } from 'nestjs-pino';
 
         JWT_EXPIRED: Joi.string().default('15m'),
         JWT_REFRESH_EXPIRED: Joi.string().default('7d'),
+
         FRONTEND_URL: Joi.string().required(),
+        REDIS_HOST: Joi.string().required(),
+        REDIS_PORT: Joi.number().port().default(6379),
+        REDIS_TTL: Joi.number().integer().min(1).default(60),
+        LOG_LEVEL: Joi.string()
+          .valid('trace', 'debug', 'info', 'warn', 'error', 'fatal')
+          .default(process.env.NODE_ENV === 'production' ? 'info' : 'debug'),
       }),
     }),
+
+    // Global rate limiting
     ThrottlerModule.forRoot([
       {
         ttl: 60000,
-        limit: 2,
+        limit: 100,
       },
     ]),
+
     UsersModule,
     AuthModule,
     TasksModule,
     HealthModule,
+
+    // Structured logging
     LoggerModule.forRoot({
       pinoHttp: {
-        level: process.env.NODE_ENV === 'production' ? 'info' : 'debug',
+        level:
+          process.env.LOG_LEVEL ??
+          (process.env.NODE_ENV === 'production' ? 'info' : 'debug'),
+
         customProps: (req) => ({
           correlationId: req.headers['x-correlation-id'] ?? req.id,
         }),
+        serializers: {
+          req: (req) => ({
+            id: req.id,
+            method: req.method,
+            url: req.url?.split('?')[0],
+          }),
 
+          res: (res) => ({
+            statusCode: res.statusCode,
+          }),
+        },
+        customLogLevel: (req, res, err) => {
+          if (err || res.statusCode >= 500) {
+            return 'error';
+          }
+
+          if (res.statusCode >= 400) {
+            return 'warn';
+          }
+
+          if (
+            req.method === 'GET' &&
+            req.url === '/health' &&
+            res.statusCode === 200
+          ) {
+            return 'silent';
+          }
+
+          return 'info';
+        },
         redact: {
           paths: [
             'req.headers.authorization',
@@ -72,19 +118,34 @@ import { LoggerModule } from 'nestjs-pino';
             : undefined,
       },
     }),
+
+    MetricsModule,
+
+    RedisModule,
   ],
+
   controllers: [AppController],
+
   providers: [
     AppService,
-    { provide: APP_FILTER, useClass: PrismaExceptionFilter },
+
+    // Global rate limiter
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
     },
+
+    // Catch-all exception filter
+    {
+      provide: APP_FILTER,
+      useClass: HttpExceptionFilter,
+    },
+
+    // Specific database exception filter
+    {
+      provide: APP_FILTER,
+      useClass: PrismaExceptionFilter,
+    },
   ],
 })
-export class AppModule implements NestModule {
-  configure(consumer: MiddlewareConsumer) {
-    consumer.apply(LoggerMiddleware).forRoutes('*');
-  }
-}
+export class AppModule {}

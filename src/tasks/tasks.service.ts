@@ -1,21 +1,37 @@
+
 import {
   ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+
 import type {
   TasksResponse,
   Task,
   TasksResponsePagination,
   TaskSortBy,
 } from './tasks.response';
-import type { CreateTaskDto, UpdateTaskDto } from './create-task.dto';
+
+import type {
+  CreateTaskDto,
+  UpdateTaskDto,
+} from './create-task.dto';
+
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma, TaskStatus } from '../generated/prisma/client';
 import { AuditAction } from '../generated/prisma/enums';
+import { PinoLogger, InjectPinoLogger } from 'nestjs-pino';
+
 @Injectable()
 export class TasksService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+
+    @InjectPinoLogger(TasksService.name)
+    private readonly logger: PinoLogger,
+  ) {}
+
+  // GET ALL TASKS
   async getTasks(
     userId: number,
     page: number,
@@ -25,7 +41,23 @@ export class TasksService {
     order?: 'asc' | 'desc',
     search?: string,
   ): Promise<TasksResponsePagination<Task[]>> {
-    const statusFilter = status ? { status: status } : {};
+    const startTime = Date.now();
+
+    this.logger.debug(
+      {
+        userId,
+        page,
+        limit,
+        status,
+        sortBy,
+        order,
+        hasSearch: Boolean(search),
+      },
+      'Fetching tasks',
+    );
+
+    const statusFilter = status ? { status } : {};
+
     const searchFilter: Prisma.TaskWhereInput = search
       ? {
           title: {
@@ -34,49 +66,85 @@ export class TasksService {
           },
         }
       : {};
+
     const sortByFil: Prisma.TaskOrderByWithRelationInput = sortBy
       ? { [sortBy]: order ?? 'desc' }
       : { createdAt: 'desc' };
+
     const [data, totalTasks] = await Promise.all([
       this.prisma.task.findMany({
-        where: { userId, ...statusFilter, ...searchFilter },
+        where: {
+          userId,
+          ...statusFilter,
+          ...searchFilter,
+        },
         skip: (page - 1) * limit,
         take: limit,
         orderBy: sortByFil,
       }),
 
       this.prisma.task.count({
-        where: { userId, ...statusFilter, ...searchFilter },
+        where: {
+          userId,
+          ...statusFilter,
+          ...searchFilter,
+        },
       }),
     ]);
+
     const totalPages = Math.ceil(totalTasks / limit);
+
+    this.logger.debug(
+      {
+        userId,
+        page,
+        limit,
+        totalTasks,
+        totalPages,
+        returnedTasks: data.length,
+        durationMs: Date.now() - startTime,
+      },
+      'Tasks fetched successfully',
+    );
+
     return {
       success: true,
-      data: data,
+      data,
       meta: {
-        totalTasks: totalTasks,
+        totalTasks,
         currentPage: page,
-        limit: limit,
-        totalPages: totalPages,
+        limit,
+        totalPages,
       },
     };
   }
+
+  // CREATE TASK
   async createTask(
     createTaskDto: CreateTaskDto,
     userId: number,
   ): Promise<TasksResponse<Task>> {
+    const startTime = Date.now();
+
+    this.logger.debug(
+      { userId },
+      'Task creation initiated',
+    );
+
     const newTask: Task = {
       title: createTaskDto.title,
       status: createTaskDto.status ?? TaskStatus.PENDING,
     };
-    return this.prisma.$transaction(async (tx) => {
+
+    const result = await this.prisma.$transaction(async (tx) => {
       const data = await tx.task.create({
         data: {
           title: newTask.title,
           status: newTask.status,
-          userId: userId,
+          userId,
         },
       });
+
       await tx.auditLog.create({
         data: {
           userId,
@@ -87,28 +155,77 @@ export class TasksService {
 
       return {
         success: true,
-        data: data,
+        data,
       };
     });
+
+    this.logger.info(
+      {
+        userId,
+        taskId: result.data.id,
+        action: AuditAction.TASK_CREATED,
+        durationMs: Date.now() - startTime,
+      },
+      'Task created successfully',
+    );
+
+    return result;
   }
+
+  // UPDATE TASK
   async updateTask(
     id: number,
     updateTaskDto: UpdateTaskDto,
     userId: number,
     version: number,
   ): Promise<TasksResponse<Task>> {
-    return this.prisma.$transaction(async (tn) => {
+    const startTime = Date.now();
+
+    this.logger.debug(
+      {
+        taskId: id,
+        userId,
+        version,
+      },
+      'Task update initiated',
+    );
+
+    const result = await this.prisma.$transaction(async (tn) => {
       const taskIndex = await tn.task.findFirst({
         where: { id, userId },
       });
+
       if (!taskIndex) {
-        throw new NotFoundException(`Task with id ${id} not found`);
+        this.logger.debug(
+          { taskId: id, userId },
+          'Task not found',
+        );
+
+        throw new NotFoundException(
+          `Task with id ${id} not found`,
+        );
       }
+
       if (taskIndex.version !== version) {
+        this.logger.warn(
+          {
+            taskId: id,
+            userId,
+            requestedVersion: version,
+            currentVersion: taskIndex.version,
+          },
+          'Task version mismatch',
+        );
+
         throw new ConflictException('Version mismatch');
       }
+
       const updatedTask = await tn.task.updateMany({
-        where: { id, version: version, userId },
+        where: {
+          id,
+          version,
+          userId,
+        },
         data: {
           title: updateTaskDto.title ?? taskIndex.title,
           status: updateTaskDto.status ?? taskIndex.status,
@@ -117,17 +234,32 @@ export class TasksService {
           },
         },
       });
+
       if (updatedTask.count === 0) {
-        throw new ConflictException('Task was already updated');
+        this.logger.warn(
+          {
+            taskId: id,
+            userId,
+            version,
+          },
+          'Concurrent task modification detected',
+        );
+
+        throw new ConflictException(
+          'Task was already updated',
+        );
       }
+
       const task = await tn.task.findFirst({
         where: { id, userId },
       });
+
       if (!task) {
         throw new NotFoundException(
           `Task with id ${id} not found after update`,
         );
       }
+
       await tn.auditLog.create({
         data: {
           userId,
@@ -135,33 +267,98 @@ export class TasksService {
           action: AuditAction.TASK_UPDATED,
         },
       });
+
       return {
         success: true,
         data: task,
       };
     });
+
+    this.logger.info(
+      {
+        taskId: id,
+        userId,
+        previousVersion: version,
+        newVersion: result.data.version,
+        action: AuditAction.TASK_UPDATED,
+        durationMs: Date.now() - startTime,
+      },
+      'Task updated successfully',
+    );
+
+    return result;
   }
+
+  // DELETE TASK
   async deleteTask(
     id: number,
     version: number,
     userId: number,
   ): Promise<TasksResponse<null>> {
-    return this.prisma.$transaction(async (tn) => {
+    const startTime = Date.now();
+
+    this.logger.debug(
+      {
+        taskId: id,
+        userId,
+        version,
+      },
+      'Task deletion initiated',
+    );
+
+    const result = await this.prisma.$transaction(async (tn) => {
       const taskIndex = await tn.task.findFirst({
         where: { id, userId },
       });
+
       if (!taskIndex) {
-        throw new NotFoundException(`Task with id ${id} not found`);
+        this.logger.debug(
+          { taskId: id, userId },
+          'Task not found for deletion',
+        );
+
+        throw new NotFoundException(
+          `Task with id ${id} not found`,
+        );
       }
+
       if (taskIndex.version !== version) {
+        this.logger.warn(
+          {
+            taskId: id,
+            userId,
+            requestedVersion: version,
+            currentVersion: taskIndex.version,
+          },
+          'Task deletion version mismatch',
+        );
+
         throw new ConflictException('Version mismatch');
       }
+
       const deletedTask = await tn.task.deleteMany({
-        where: { id, userId, version },
+        where: {
+          id,
+          userId,
+          version,
+        },
       });
+
       if (deletedTask.count === 0) {
-        throw new ConflictException('Task was already deleted');
+        this.logger.warn(
+          {
+            taskId: id,
+            userId,
+            version,
+          },
+          'Concurrent task modification detected during deletion',
+        );
+
+        throw new ConflictException(
+          'Task was already deleted',
+        );
       }
+
       await tn.auditLog.create({
         data: {
           userId,
@@ -169,19 +366,69 @@ export class TasksService {
           action: AuditAction.TASK_DELETED,
         },
       });
+
       return {
         success: true,
         data: null,
       };
     });
+
+    this.logger.info(
+      {
+        taskId: id,
+        userId,
+        version,
+        action: AuditAction.TASK_DELETED,
+        durationMs: Date.now() - startTime,
+      },
+      'Task deleted successfully',
+    );
+
+    return result;
   }
-  async getTaskById(id: number, userId: number): Promise<TasksResponse<Task>> {
+
+  // GET TASK BY ID
+  async getTaskById(
+    id: number,
+    userId: number,
+  ): Promise<TasksResponse<Task>> {
+    const startTime = Date.now();
+
+    this.logger.debug(
+      {
+        taskId: id,
+        userId,
+      },
+      'Fetching task by ID',
+    );
+
     const task = await this.prisma.task.findFirst({
       where: { id, userId },
     });
+
     if (!task) {
-      throw new NotFoundException(`Task with id ${id} not found`);
+      this.logger.debug(
+        {
+          taskId: id,
+          userId,
+        },
+        'Task not found',
+      );
+
+      throw new NotFoundException(
+        `Task with id ${id} not found`,
+      );
     }
+
+    this.logger.debug(
+      {
+        taskId: id,
+        userId,
+        durationMs: Date.now() - startTime,
+      },
+      'Task fetched successfully',
+    );
+
     return {
       success: true,
       data: task,
