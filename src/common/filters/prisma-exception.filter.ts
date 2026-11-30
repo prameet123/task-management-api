@@ -4,6 +4,7 @@ import {
   ExceptionFilter,
   HttpStatus,
 } from '@nestjs/common';
+import { FastifyReply } from 'fastify';
 import { Prisma } from '../../generated/prisma/client';
 
 @Catch(
@@ -18,11 +19,11 @@ export class PrismaExceptionFilter implements ExceptionFilter {
     host: ArgumentsHost,
   ) {
     const ctx = host.switchToHttp();
-    const response = ctx.getResponse();
+    const response = ctx.getResponse<FastifyReply>();
     let status: number;
     let message: string;
     if (exception instanceof Prisma.PrismaClientInitializationError) {
-      return response.status(HttpStatus.SERVICE_UNAVAILABLE).json({
+      return response.status(HttpStatus.SERVICE_UNAVAILABLE).send({
         success: false,
         statusCode: HttpStatus.SERVICE_UNAVAILABLE,
         message: 'Database service is unavailable',
@@ -48,7 +49,7 @@ export class PrismaExceptionFilter implements ExceptionFilter {
         status = HttpStatus.INTERNAL_SERVER_ERROR;
         message = 'Database operation failed';
     }
-    response.status(status).json({
+    response.status(status).send({
       success: false,
       statusCode: status,
       message,

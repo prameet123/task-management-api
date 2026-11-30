@@ -32,3 +32,8 @@ export type User = Prisma.UserModel
  * 
  */
 export type AuditLog = Prisma.AuditLogModel
+/**
+ * Model Session
+ * 
+ */
+export type Session = Prisma.SessionModel

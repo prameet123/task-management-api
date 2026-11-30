@@ -1,7 +1,8 @@
-import { Role } from "../../generated/prisma/enums";
+import { Role } from '../../generated/prisma/enums';
 
 export interface JwtPayload {
-  userId: string;
+  userId: number;
   email: string;
-  role: Role
+  role: Role;
+  sessionId: string;
 }

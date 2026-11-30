@@ -15,4 +15,12 @@ describe('UsersService', () => {
   it('should be defined', () => {
     expect(service).toBeDefined();
   });
+
+  it('should expose no user operations yet', () => {
+    const ownMethods = Object.getOwnPropertyNames(
+      Object.getPrototypeOf(service),
+    ).filter((name) => name !== 'constructor');
+
+    expect(ownMethods).toEqual([]);
+  });
 });
