@@ -1,4 +1,3 @@
-
 services:
   api:
     build:
@@ -8,23 +7,35 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+      - .env.docker
     ports:
-      - "3000:3000"
+      - '3000:3000'
     networks:
       - existing-db-network
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://localhost:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   prometheus:
     image: prom/prometheus:v3.5.0
     container_name: task-prometheus
     restart: unless-stopped
     ports:
-      - "127.0.0.1:9090:9090"
+      - '127.0.0.1:9090:9090'
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./monitoring/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
@@ -39,13 +50,13 @@ services:
     container_name: task-grafana
     restart: unless-stopped
     ports:
-      - "127.0.0.1:3001:3000"
+      - '127.0.0.1:3001:3000'
     volumes:
       - grafana-data:/var/lib/grafana
     networks:
       - existing-db-network
     depends_on:
-      - prometheus 
+      - prometheus
   redis:
     image: redis:7.4-alpine
     container_name: task-redis
@@ -53,10 +64,30 @@ services:
     networks:
       - existing-db-network
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ['CMD', 'redis-cli', 'ping']
       interval: 10s
       timeout: 5s
-      retries: 3         
+      retries: 3
+  postgres:
+    image: postgres:17
+    container_name: task-management-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - '5434:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - existing-db-network
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
 networks:
   existing-db-network:
@@ -66,3 +97,7 @@ networks:
 volumes:
   prometheus-data:
   grafana-data:
+  postgres-data:
+    external: true
+    name: task-management-api_postgres_data
+ 

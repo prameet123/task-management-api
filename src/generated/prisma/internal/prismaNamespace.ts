@@ -400,7 +400,8 @@ export const ModelName = {
   Task: 'Task',
   User: 'User',
   AuditLog: 'AuditLog',
-  Session: 'Session'
+  Session: 'Session',
+  UserLoginStatus: 'UserLoginStatus'
 } as const
 
 export type ModelName = (typeof ModelName)[keyof typeof ModelName]
@@ -416,7 +417,7 @@ export type TypeMap<ExtArgs extends runtime.Types.Extensions.InternalArgs = runt
     omit: GlobalOmitOptions
   }
   meta: {
-    modelProps: "task" | "user" | "auditLog" | "session"
+    modelProps: "task" | "user" | "auditLog" | "session" | "userLoginStatus"
     txIsolationLevel: TransactionIsolationLevel
   }
   model: {
@@ -716,6 +717,80 @@ export type TypeMap<ExtArgs extends runtime.Types.Extensions.InternalArgs = runt
         }
       }
     }
+    UserLoginStatus: {
+      payload: Prisma.$UserLoginStatusPayload<ExtArgs>
+      fields: Prisma.UserLoginStatusFieldRefs
+      operations: {
+        findUnique: {
+          args: Prisma.UserLoginStatusFindUniqueArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$UserLoginStatusPayload> | null
+        }
+        findUniqueOrThrow: {
+          args: Prisma.UserLoginStatusFindUniqueOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$UserLoginStatusPayload>
+        }
+        findFirst: {
+          args: Prisma.UserLoginStatusFindFirstArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$UserLoginStatusPayload> | null
+        }
+        findFirstOrThrow: {
+          args: Prisma.UserLoginStatusFindFirstOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$UserLoginStatusPayload>
+        }
+        findMany: {
+          args: Prisma.UserLoginStatusFindManyArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$UserLoginStatusPayload>[]
+        }
+        create: {
+          args: Prisma.UserLoginStatusCreateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$UserLoginStatusPayload>
+        }
+        createMany: {
+          args: Prisma.UserLoginStatusCreateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        createManyAndReturn: {
+          args: Prisma.UserLoginStatusCreateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$UserLoginStatusPayload>[]
+        }
+        delete: {
+          args: Prisma.UserLoginStatusDeleteArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$UserLoginStatusPayload>
+        }
+        update: {
+          args: Prisma.UserLoginStatusUpdateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$UserLoginStatusPayload>
+        }
+        deleteMany: {
+          args: Prisma.UserLoginStatusDeleteManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateMany: {
+          args: Prisma.UserLoginStatusUpdateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateManyAndReturn: {
+          args: Prisma.UserLoginStatusUpdateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$UserLoginStatusPayload>[]
+        }
+        upsert: {
+          args: Prisma.UserLoginStatusUpsertArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$UserLoginStatusPayload>
+        }
+        aggregate: {
+          args: Prisma.UserLoginStatusAggregateArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AggregateUserLoginStatus>
+        }
+        groupBy: {
+          args: Prisma.UserLoginStatusGroupByArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.UserLoginStatusGroupByOutputType>[]
+        }
+        count: {
+          args: Prisma.UserLoginStatusCountArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.UserLoginStatusCountAggregateOutputType> | number
+        }
+      }
+    }
   }
 } & {
   other: {
@@ -801,6 +876,18 @@ export const SessionScalarFieldEnum = {
 } as const
 
 export type SessionScalarFieldEnum = (typeof SessionScalarFieldEnum)[keyof typeof SessionScalarFieldEnum]
+
+
+export const UserLoginStatusScalarFieldEnum = {
+  userId: 'userId',
+  isActive: 'isActive',
+  loginId: 'loginId',
+  loginAt: 'loginAt',
+  expiresAt: 'expiresAt',
+  updatedAt: 'updatedAt'
+} as const
+
+export type UserLoginStatusScalarFieldEnum = (typeof UserLoginStatusScalarFieldEnum)[keyof typeof UserLoginStatusScalarFieldEnum]
 
 
 export const SortOrder = {
@@ -914,6 +1001,13 @@ export type EnumAuditActionFieldRefInput<$PrismaModel> = FieldRefInputType<$Pris
  * Reference to a field of type 'AuditAction[]'
  */
 export type ListEnumAuditActionFieldRefInput<$PrismaModel> = FieldRefInputType<$PrismaModel, 'AuditAction[]'>
+    
+
+
+/**
+ * Reference to a field of type 'Boolean'
+ */
+export type BooleanFieldRefInput<$PrismaModel> = FieldRefInputType<$PrismaModel, 'Boolean'>
     
 
 
@@ -1085,6 +1179,7 @@ export type GlobalOmitConfig = {
   user?: Prisma.UserOmit
   auditLog?: Prisma.AuditLogOmit
   session?: Prisma.SessionOmit
+  userLoginStatus?: Prisma.UserLoginStatusOmit
 }
 
 /* Types for Logging */

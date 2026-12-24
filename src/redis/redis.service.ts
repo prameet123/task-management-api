@@ -59,4 +59,73 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   async ping(): Promise<string> {
     return this.client.ping();
   }
+  async get<T>(key: string): Promise<T | null> {
+    try {
+      const value = await this.client.get(key);
+
+      if (value === null) {
+        return null;
+      }
+
+      return JSON.parse(value) as T;
+    } catch (error) {
+      this.logger.warn(
+        {
+          operation: 'GET',
+          errorType: error instanceof Error ? error.name : 'UnknownError',
+        },
+        'Redis cache read failed',
+      );
+
+      return null;
+    }
+  }
+
+  async set<T>(key: string, value: T, ttl?: number): Promise<boolean> {
+    try {
+      const expiration = ttl ?? this.configService.get<number>('REDIS_TTL', 60);
+
+      await this.client.set(key, JSON.stringify(value), 'EX', expiration);
+
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        {
+          operation: 'SET',
+          errorType: error instanceof Error ? error.name : 'UnknownError',
+        },
+        'Redis cache write failed',
+      );
+
+      return false;
+    }
+  }
+
+  async del(key: string): Promise<boolean> {
+    try {
+      const deletedCount = await this.client.del(key);
+
+      this.logger.debug({ deletedCount }, 'Redis DEL completed');
+
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        {
+          operation: 'DEL',
+          errorType: error instanceof Error ? error.name : 'UnknownError',
+        },
+        'Redis cache deletion failed',
+      );
+
+      return false;
+    }
+  }
+
+  async exists(key: string): Promise<boolean> {
+    try {
+      return (await this.client.exists(key)) === 1;
+    } catch {
+      return false;
+    }
+  }
 }

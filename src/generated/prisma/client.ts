@@ -59,3 +59,8 @@ export type AuditLog = Prisma.AuditLogModel
  * 
  */
 export type Session = Prisma.SessionModel
+/**
+ * Model UserLoginStatus
+ * 
+ */
+export type UserLoginStatus = Prisma.UserLoginStatusModel

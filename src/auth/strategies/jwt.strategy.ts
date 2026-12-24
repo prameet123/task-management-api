@@ -27,19 +27,42 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException('Invalid session');
     }
 
+    const now = new Date();
+
     const session = await this.prisma.session.findUnique({
       where: {
         id: payload.sessionId,
       },
+      include: {
+        user: {
+          include: {
+            loginStatus: true,
+          },
+        },
+      },
     });
 
+    // Existing session validation
     if (
       !session ||
       session.userId !== payload.userId ||
       session.revokedAt ||
-      session.expiresAt <= new Date()
+      session.expiresAt <= now
     ) {
       throw new UnauthorizedException('Session expired or revoked');
+    }
+
+    // Single-login validation
+    const loginStatus = session.user.loginStatus;
+
+    if (
+      !loginStatus ||
+      !loginStatus.isActive ||
+      loginStatus.loginId !== payload.sessionId ||
+      !loginStatus.expiresAt ||
+      loginStatus.expiresAt <= now
+    ) {
+      throw new UnauthorizedException('Login expired or no longer active');
     }
 
     return {

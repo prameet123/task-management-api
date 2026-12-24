@@ -54,7 +54,8 @@ export const ModelName = {
   Task: 'Task',
   User: 'User',
   AuditLog: 'AuditLog',
-  Session: 'Session'
+  Session: 'Session',
+  UserLoginStatus: 'UserLoginStatus'
 } as const
 
 export type ModelName = (typeof ModelName)[keyof typeof ModelName]
@@ -119,6 +120,18 @@ export const SessionScalarFieldEnum = {
 } as const
 
 export type SessionScalarFieldEnum = (typeof SessionScalarFieldEnum)[keyof typeof SessionScalarFieldEnum]
+
+
+export const UserLoginStatusScalarFieldEnum = {
+  userId: 'userId',
+  isActive: 'isActive',
+  loginId: 'loginId',
+  loginAt: 'loginAt',
+  expiresAt: 'expiresAt',
+  updatedAt: 'updatedAt'
+} as const
+
+export type UserLoginStatusScalarFieldEnum = (typeof UserLoginStatusScalarFieldEnum)[keyof typeof UserLoginStatusScalarFieldEnum]
 
 
 export const SortOrder = {

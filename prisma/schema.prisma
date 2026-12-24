@@ -33,20 +33,23 @@ enum Role {
 }
 
 model User {
-  id        Int      @id @default(autoincrement())
-  email     String   @unique
-  password  String
-  tasks     Task[]
-  role      Role     @default(USER)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  sessions Session[]
+  id          Int              @id @default(autoincrement())
+  email       String           @unique
+  password    String
+  tasks       Task[]
+  role        Role             @default(USER)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  sessions    Session[]
+  loginStatus UserLoginStatus?
 }
+
 enum AuditAction {
   TASK_CREATED
   TASK_UPDATED
   TASK_DELETED
 }
+
 model AuditLog {
   id        Int         @id @default(autoincrement())
   userId    Int
@@ -55,10 +58,11 @@ model AuditLog {
   createdAt DateTime    @default(now())
   task      Task?       @relation(fields: [taskId], references: [id], onDelete: SetNull)
 }
+
 model Session {
   id        String    @id @default(uuid())
   userId    Int
-  tokenHash String?    @unique
+  tokenHash String?   @unique
   expiresAt DateTime
   revokedAt DateTime?
   createdAt DateTime  @default(now())
@@ -66,4 +70,15 @@ model Session {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+}
+
+model UserLoginStatus {
+  userId    Int       @id
+  isActive  Boolean   @default(false)
+  loginId   String?   @unique
+  loginAt   DateTime?
+  expiresAt DateTime?
+  updatedAt DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }

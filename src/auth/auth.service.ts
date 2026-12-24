@@ -1,4 +1,3 @@
-
 import {
   Injectable,
   ConflictException,
@@ -52,9 +51,7 @@ export class AuthService {
           'User registration rejected',
         );
 
-        throw new ConflictException(
-          'Email already registered',
-        );
+        throw new ConflictException('Email already registered');
       }
 
       const hashedPassword = await this.hashPassword(password);
@@ -63,6 +60,11 @@ export class AuthService {
         data: {
           email,
           password: hashedPassword,
+          loginStatus: {
+            create: {
+              isActive: false,
+            },
+          },
         },
       });
 
@@ -108,10 +110,7 @@ export class AuthService {
     });
 
     if (!existingUser) {
-      this.logger.warn(
-        { reason: 'INVALID_CREDENTIALS' },
-        'Login failed',
-      );
+      this.logger.warn({ reason: 'INVALID_CREDENTIALS' }, 'Login failed');
 
       throw new UnauthorizedException('Incorrect');
     }
@@ -136,24 +135,52 @@ export class AuthService {
     const { password: _, ...userWithoutPassword } = existingUser;
 
     const result = await this.prisma.$transaction(async (tx) => {
+      const now = new Date();
+
+      const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+      // Atomically acquire login permission
+      const loginStatus = await tx.userLoginStatus.updateMany({
+        where: {
+          userId: existingUser.id,
+          OR: [{ isActive: false }, { expiresAt: { lte: now } }],
+        },
+        data: {
+          isActive: true,
+          loginAt: now,
+          expiresAt,
+        },
+      });
+
+      if (loginStatus.count === 0) {
+        throw new ConflictException('User is already logged in');
+      }
+
       // Create session
       const session = await tx.session.create({
         data: {
           userId: existingUser.id,
-          expiresAt: new Date(
-            Date.now() + 7 * 24 * 60 * 60 * 1000,
-          ),
+          expiresAt,
+        },
+      });
+
+      // Associate login status with session
+      await tx.userLoginStatus.update({
+        where: {
+          userId: existingUser.id,
+        },
+        data: {
+          loginId: session.id,
         },
       });
 
       // Generate tokens
-      const { accessToken, refreshToken } =
-        await this.generateTokens(
-          existingUser.id,
-          existingUser.email,
-          existingUser.role,
-          session.id,
-        );
+      const { accessToken, refreshToken } = await this.generateTokens(
+        existingUser.id,
+        existingUser.email,
+        existingUser.role,
+        session.id,
+      );
 
       // Store refresh token hash
       await tx.session.update({
@@ -198,9 +225,9 @@ export class AuthService {
       throw new Error('JWT_REFRESH_SECRET is missing');
     }
 
-    const refreshTokenExpiry = (
-      this.configService.get<string>('JWT_REFRESH_EXPIRED') ?? '7d'
-    ) as SignOptions['expiresIn'];
+    const refreshTokenExpiry = (this.configService.get<string>(
+      'JWT_REFRESH_EXPIRED',
+    ) ?? '7d') as SignOptions['expiresIn'];
 
     const payload = {
       userId,
@@ -219,10 +246,7 @@ export class AuthService {
       }),
     ]);
 
-    this.logger.debug(
-      { userId },
-      'Authentication tokens generated',
-    );
+    this.logger.debug({ userId }, 'Authentication tokens generated');
 
     return {
       accessToken,
@@ -232,25 +256,18 @@ export class AuthService {
 
   // TOKEN HASHING
   private hashToken(token: string): string {
-    return createHash('sha256')
-      .update(token)
-      .digest('hex');
+    return createHash('sha256').update(token).digest('hex');
   }
 
   // CREATE SESSION
-  async createSession(
-    userId: number,
-    refreshToken: string,
-  ) {
+  async createSession(userId: number, refreshToken: string) {
     const tokenHash = this.hashToken(refreshToken);
 
     const session = await this.prisma.session.create({
       data: {
         userId,
         tokenHash,
-        expiresAt: new Date(
-          Date.now() + 7 * 24 * 60 * 60 * 1000,
-        ),
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
       },
     });
 
@@ -286,21 +303,16 @@ export class AuthService {
     };
 
     try {
-      payload = await this.jwtService.verifyAsync(
-        refreshToken,
-        {
-          secret: refreshTokenSecret,
-        },
-      );
+      payload = await this.jwtService.verifyAsync(refreshToken, {
+        secret: refreshTokenSecret,
+      });
     } catch {
       this.logger.warn(
         { reason: 'TOKEN_VERIFICATION_FAILED' },
         'Token refresh rejected',
       );
 
-      throw new UnauthorizedException(
-        'Invalid refresh token',
-      );
+      throw new UnauthorizedException('Invalid refresh token');
     }
 
     const tokenHash = this.hashToken(refreshToken);
@@ -324,51 +336,67 @@ export class AuthService {
         'Token refresh rejected',
       );
 
-      throw new UnauthorizedException(
-        'Invalid refresh token',
-      );
+      throw new UnauthorizedException('Invalid refresh token');
     }
 
-    const {
-      accessToken,
-      refreshToken: newRefreshToken,
-    } = await this.generateTokens(
-      payload.userId,
-      payload.email,
-      payload.role,
-      session.id,
-    );
+    const { accessToken, refreshToken: newRefreshToken } =
+      await this.generateTokens(
+        payload.userId,
+        payload.email,
+        payload.role,
+        session.id,
+      );
 
     const newTokenHash = this.hashToken(newRefreshToken);
 
-    const updated = await this.prisma.session.updateMany({
-      where: {
-        id: session.id,
-        tokenHash,
-        revokedAt: null,
-        expiresAt: { gt: new Date() },
-      },
-      data: {
-        tokenHash: newTokenHash,
-        expiresAt: new Date(
-          Date.now() + 7 * 24 * 60 * 60 * 1000,
-        ),
-      },
-    });
+    await this.prisma.$transaction(async (tx) => {
+      const now = new Date();
 
-    if (updated.count === 0) {
-      this.logger.warn(
-        {
+      const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+      // 1. Validate and extend active login
+      const loginStatus = await tx.userLoginStatus.updateMany({
+        where: {
           userId: payload.userId,
-          reason: 'SESSION_ROTATION_CONFLICT',
+          loginId: session.id,
+          isActive: true,
+          expiresAt: { gt: now },
         },
-        'Refresh token rotation rejected',
-      );
+        data: {
+          expiresAt,
+        },
+      });
 
-      throw new UnauthorizedException(
-        'Refresh token already used',
-      );
-    }
+      if (loginStatus.count === 0) {
+        throw new UnauthorizedException('Login expired or no longer active');
+      }
+
+      // 2. Atomically rotate refresh token
+      const updated = await tx.session.updateMany({
+        where: {
+          id: session.id,
+          tokenHash,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: {
+          tokenHash: newTokenHash,
+          expiresAt,
+        },
+      });
+
+      if (updated.count === 0) {
+        this.logger.warn(
+          {
+            userId: payload.userId,
+            reason: 'SESSION_ROTATION_CONFLICT',
+          },
+          'Refresh token rotation rejected',
+        );
+
+        throw new UnauthorizedException('Refresh token already used');
+      }
+    });
 
     this.logger.info(
       {
@@ -398,21 +426,41 @@ export class AuthService {
     });
 
     if (!session || session.revokedAt) {
-      this.logger.warn(
-        { reason: 'INVALID_SESSION' },
-        'Logout rejected',
-      );
+      this.logger.warn({ reason: 'INVALID_SESSION' }, 'Logout rejected');
 
-      throw new UnauthorizedException(
-        'Invalid refresh token',
-      );
+      throw new UnauthorizedException('Invalid refresh token');
     }
 
-    await this.prisma.session.update({
-      where: { id: session.id },
-      data: {
-        revokedAt: new Date(),
-      },
+    await this.prisma.$transaction(async (tx) => {
+      // Release only the matching login
+      await tx.userLoginStatus.updateMany({
+        where: {
+          userId: session.userId,
+          loginId: session.id,
+          isActive: true,
+        },
+        data: {
+          isActive: false,
+          loginId: null,
+          expiresAt: null,
+        },
+      });
+
+      // Revoke the session
+      const result = await tx.session.updateMany({
+        where: {
+          id: session.id,
+          tokenHash,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: new Date(),
+        },
+      });
+
+      if (result.count === 0) {
+        throw new UnauthorizedException('Invalid refresh token');
+      }
     });
 
     this.logger.info(
@@ -433,10 +481,7 @@ export class AuthService {
   async logoutAll(userId: number) {
     const startTime = Date.now();
 
-    this.logger.debug(
-      { userId },
-      'Logout from all devices initiated',
-    );
+    this.logger.debug({ userId }, 'Logout from all devices initiated');
 
     const result = await this.prisma.session.updateMany({
       where: {

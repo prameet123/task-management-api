@@ -1,4 +1,3 @@
-
 import {
   ConflictException,
   Injectable,
@@ -12,20 +11,18 @@ import type {
   TaskSortBy,
 } from './tasks.response';
 
-import type {
-  CreateTaskDto,
-  UpdateTaskDto,
-} from './create-task.dto';
+import type { CreateTaskDto, UpdateTaskDto } from './create-task.dto';
 
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma, TaskStatus } from '../generated/prisma/client';
 import { AuditAction } from '../generated/prisma/enums';
 import { PinoLogger, InjectPinoLogger } from 'nestjs-pino';
-
+import { RedisService } from '../redis/redis.service';
 @Injectable()
 export class TasksService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
 
     @InjectPinoLogger(TasksService.name)
     private readonly logger: PinoLogger,
@@ -126,10 +123,7 @@ export class TasksService {
   ): Promise<TasksResponse<Task>> {
     const startTime = Date.now();
 
-    this.logger.debug(
-      { userId },
-      'Task creation initiated',
-    );
+    this.logger.debug({ userId }, 'Task creation initiated');
 
     const newTask: Task = {
       title: createTaskDto.title,
@@ -196,14 +190,9 @@ export class TasksService {
       });
 
       if (!taskIndex) {
-        this.logger.debug(
-          { taskId: id, userId },
-          'Task not found',
-        );
+        this.logger.debug({ taskId: id, userId }, 'Task not found');
 
-        throw new NotFoundException(
-          `Task with id ${id} not found`,
-        );
+        throw new NotFoundException(`Task with id ${id} not found`);
       }
 
       if (taskIndex.version !== version) {
@@ -245,9 +234,7 @@ export class TasksService {
           'Concurrent task modification detected',
         );
 
-        throw new ConflictException(
-          'Task was already updated',
-        );
+        throw new ConflictException('Task was already updated');
       }
 
       const task = await tn.task.findFirst({
@@ -273,7 +260,7 @@ export class TasksService {
         data: task,
       };
     });
-
+    await this.invalidateTaskCache(userId, id);
     this.logger.info(
       {
         taskId: id,
@@ -317,9 +304,7 @@ export class TasksService {
           'Task not found for deletion',
         );
 
-        throw new NotFoundException(
-          `Task with id ${id} not found`,
-        );
+        throw new NotFoundException(`Task with id ${id} not found`);
       }
 
       if (taskIndex.version !== version) {
@@ -354,9 +339,7 @@ export class TasksService {
           'Concurrent task modification detected during deletion',
         );
 
-        throw new ConflictException(
-          'Task was already deleted',
-        );
+        throw new ConflictException('Task was already deleted');
       }
 
       await tn.auditLog.create({
@@ -372,7 +355,7 @@ export class TasksService {
         data: null,
       };
     });
-
+    await this.invalidateTaskCache(userId, id);
     this.logger.info(
       {
         taskId: id,
@@ -388,11 +371,10 @@ export class TasksService {
   }
 
   // GET TASK BY ID
-  async getTaskById(
-    id: number,
-    userId: number,
-  ): Promise<TasksResponse<Task>> {
+  async getTaskById(id: number, userId: number): Promise<TasksResponse<Task>> {
     const startTime = Date.now();
+
+    const cacheKey = this.getTaskCacheKey(userId, id);
 
     this.logger.debug(
       {
@@ -402,6 +384,34 @@ export class TasksService {
       'Fetching task by ID',
     );
 
+    // 1. Check Redis cache
+    const cachedTask = await this.redis.get<Task>(cacheKey);
+
+    if (cachedTask !== null) {
+      this.logger.debug(
+        {
+          taskId: id,
+          userId,
+          durationMs: Date.now() - startTime,
+        },
+        'Task cache HIT',
+      );
+
+      return {
+        success: true,
+        data: cachedTask,
+      };
+    }
+
+    this.logger.debug(
+      {
+        taskId: id,
+        userId,
+      },
+      'Task cache MISS',
+    );
+
+    // 2. Fetch from PostgreSQL
     const task = await this.prisma.task.findFirst({
       where: { id, userId },
     });
@@ -415,10 +425,11 @@ export class TasksService {
         'Task not found',
       );
 
-      throw new NotFoundException(
-        `Task with id ${id} not found`,
-      );
+      throw new NotFoundException(`Task with id ${id} not found`);
     }
+
+    // 3. Populate Redis cache
+    await this.redis.set(cacheKey, task);
 
     this.logger.debug(
       {
@@ -429,9 +440,42 @@ export class TasksService {
       'Task fetched successfully',
     );
 
+    // 4. Return response
     return {
       success: true,
       data: task,
     };
+  }
+  private async invalidateTaskCache(
+    userId: number,
+    taskId: number,
+  ): Promise<void> {
+    const cacheKey = this.getTaskCacheKey(userId, taskId);
+
+    const success = await this.redis.del(cacheKey);
+
+    if (success) {
+      this.logger.debug(
+        {
+          userId,
+          taskId,
+        },
+        'Task cache invalidated',
+      );
+    } else {
+      this.logger.warn(
+        {
+          userId,
+          taskId,
+        },
+        'Task cache invalidation failed',
+      );
+    }
+  }
+  private getTaskCacheKey(userId: number, taskId: number): string {
+    return `tasks:user:${userId}:task:${taskId}`;
+  }
+  private getTaskVersionKey(userId: number, taskId: number): string {
+    return `${this.getTaskCacheKey(userId, taskId)}:version`;
   }
 }
