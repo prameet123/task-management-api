@@ -146,6 +146,8 @@ async function bootstrap() {
 
     done();
   });
+  // Enable graceful shutdown
+  app.enableShutdownHooks();
   // Start application
   await app.listen(process.env.PORT ?? 3000, '0.0.0.0');
 }
