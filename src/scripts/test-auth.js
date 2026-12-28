@@ -61,8 +61,8 @@ async function runTests() {
 
   assert(
     isSuccess(refreshA.status) &&
-      !!refreshA.data.refreshToken &&
-      refreshA.data.refreshToken !== tokenA,
+    !!refreshA.data.refreshToken &&
+    refreshA.data.refreshToken !== tokenA,
     'Refresh token A and generate token B'
   );
 
@@ -85,8 +85,8 @@ async function runTests() {
 
   assert(
     isSuccess(refreshB.status) &&
-      !!refreshB.data.refreshToken &&
-      refreshB.data.refreshToken !== tokenB,
+    !!refreshB.data.refreshToken &&
+    refreshB.data.refreshToken !== tokenB,
     'Refresh token B and generate token C'
   );
 
@@ -130,6 +130,9 @@ async function main() {
     console.error(`\nError: ${error.message}`);
     process.exitCode = 1;
   } finally {
+    if (failed > 0) {
+      process.exitCode = 1;
+    }
     console.log('\n-----------------------------');
     console.log(`Total tests : 7`);
     console.log(`Passed      : ${passed}`);
@@ -140,4 +143,7 @@ async function main() {
   }
 }
 
-main();
+main().catch((error) => {
+  console.error('Unexpected script failure:', error);
+  process.exitCode = 1;
+});
