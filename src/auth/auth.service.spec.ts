@@ -7,6 +7,7 @@ import { ConfigService } from '@nestjs/config';
 import { Prisma } from '../generated/prisma/client';
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
+import { getLoggerToken } from 'nestjs-pino';
 
 const hashToken = (token: string) =>
   createHash('sha256').update(token).digest('hex');
@@ -28,6 +29,11 @@ describe('AuthService', () => {
     $transaction: jest.fn(),
   };
 
+  const mockLoginStatus = {
+    updateMany: jest.fn(),
+    update: jest.fn(),
+  };
+
   const mockJwtService = {
     signAsync: jest.fn(),
     verifyAsync: jest.fn(),
@@ -43,7 +49,15 @@ describe('AuthService', () => {
   const mockConfigService = {
     get: jest.fn((key: string): string | undefined => configValues[key]),
   };
-
+  const mockLogger = {
+    trace: jest.fn(),
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    fatal: jest.fn(),
+    setContext: jest.fn(),
+  };
   const userRecord = {
     id: 1,
     email: 'test@example.com',
@@ -55,7 +69,15 @@ describe('AuthService', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
-    mockConfigService.get.mockImplementation((key: string) => configValues[key]);
+    mockLoginStatus.updateMany.mockResolvedValue({ count: 1 });
+    mockLoginStatus.update.mockResolvedValue({});
+    mockPrismaService.$transaction.mockImplementation(async (callback) =>
+      callback({ session: mockPrismaService.session, userLoginStatus: mockLoginStatus }),
+    );
+
+    mockConfigService.get.mockImplementation(
+      (key: string) => configValues[key],
+    );
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -63,6 +85,12 @@ describe('AuthService', () => {
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: JwtService, useValue: mockJwtService },
         { provide: ConfigService, useValue: mockConfigService },
+
+        // Newly added provider
+        {
+          provide: getLoggerToken(AuthService.name),
+          useValue: mockLogger,
+        },
       ],
     }).compile();
 
@@ -158,9 +186,12 @@ describe('AuthService', () => {
     const mockLoginTransaction = (sessionUpdate?: jest.Mock) => {
       mockPrismaService.$transaction.mockImplementation(async (callback) => {
         const tx = {
+          userLoginStatus: mockLoginStatus,
           session: {
             create: jest.fn().mockResolvedValue({ id: 'session-123' }),
-            update: sessionUpdate ?? jest.fn().mockResolvedValue({ id: 'session-123' }),
+            update:
+              sessionUpdate ??
+              jest.fn().mockResolvedValue({ id: 'session-123' }),
           },
         };
         return callback(tx);
@@ -185,6 +216,11 @@ describe('AuthService', () => {
       expect(result.user).not.toHaveProperty('password');
       expect(result.user.email).toBe(loginDto.email);
       expect(mockPrismaService.$transaction).toHaveBeenCalled();
+      expect(mockLoginStatus.updateMany).toHaveBeenCalledWith({
+        where: { userId: 1, OR: [{ isActive: false }, { expiresAt: { lte: expect.any(Date) } }] },
+        data: { isActive: true, loginAt: expect.any(Date), expiresAt: expect.any(Date) },
+      });
+      expect(mockLoginStatus.update).toHaveBeenCalledWith({ where: { userId: 1 }, data: { loginId: 'session-123' } });
       expect(mockJwtService.signAsync).toHaveBeenCalledWith(
         expect.objectContaining({
           userId: 1,
@@ -287,6 +323,15 @@ describe('AuthService', () => {
         'JWT_REFRESH_SECRET is missing',
       );
     });
+    it('should reject login when another active login exists', async () => {
+      const hashedPassword = await bcrypt.hash(loginDto.password, 12);
+      mockPrismaService.user.findUnique.mockResolvedValue({ ...userRecord, password: hashedPassword });
+      mockLoginTransaction();
+      mockLoginStatus.updateMany.mockResolvedValue({ count: 0 });
+      await expect(service.login(loginDto)).rejects.toThrow('User is already logged in');
+      expect(mockJwtService.signAsync).not.toHaveBeenCalled();
+      expect(mockLoginStatus.update).not.toHaveBeenCalled();
+    });
   });
 
   describe('generateTokens', () => {
@@ -297,7 +342,10 @@ describe('AuthService', () => {
 
       const result = await service.generateTokens(1, 'a@b.com', 'USER', 'sid');
 
-      expect(result).toEqual({ accessToken: 'access', refreshToken: 'refresh' });
+      expect(result).toEqual({
+        accessToken: 'access',
+        refreshToken: 'refresh',
+      });
       expect(mockJwtService.signAsync).toHaveBeenNthCalledWith(1, {
         userId: 1,
         email: 'a@b.com',
@@ -312,7 +360,7 @@ describe('AuthService', () => {
           role: 'USER',
           sessionId: 'sid',
         },
-        { secret: configValues.JWT_REFRESH_SECRET, expiresIn: '7d' },
+        { secret: configValues.JWT_REFRESH_SECRET, expiresIn: '7d', jwtid: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i) },
       );
     });
 
@@ -330,7 +378,7 @@ describe('AuthService', () => {
       expect(mockJwtService.signAsync).toHaveBeenNthCalledWith(
         2,
         expect.any(Object),
-        { secret: configValues.JWT_REFRESH_SECRET, expiresIn: '7d' },
+        { secret: configValues.JWT_REFRESH_SECRET, expiresIn: '7d', jwtid: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i) },
       );
     });
   });
@@ -392,15 +440,21 @@ describe('AuthService', () => {
       expect(mockPrismaService.session.findUnique).toHaveBeenCalledWith({
         where: { tokenHash: hashToken(oldRefreshToken) },
       });
+      expect(mockLoginStatus.updateMany).toHaveBeenCalledWith({
+        where: { userId: 1, loginId: 'session-123', isActive: true, expiresAt: { gt: expect.any(Date) } },
+        data: { expiresAt: expect.any(Date) },
+      });
       expect(mockPrismaService.session.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
             id: 'session-123',
             tokenHash: hashToken(oldRefreshToken),
             revokedAt: null,
+            expiresAt: { gt: expect.any(Date) },
           }),
           data: expect.objectContaining({
             tokenHash: hashToken('new-refresh-token'),
+            expiresAt: expect.any(Date),
           }),
         }),
       );
@@ -434,6 +488,7 @@ describe('AuthService', () => {
         userId: 1,
         email: 'test@example.com',
         role: 'USER',
+        sessionId: 'session-123',
       });
       mockPrismaService.session.findUnique.mockResolvedValue(null);
 
@@ -447,6 +502,7 @@ describe('AuthService', () => {
         userId: 1,
         email: 'test@example.com',
         role: 'USER',
+        sessionId: 'session-123',
       });
       mockPrismaService.session.findUnique.mockResolvedValue({
         ...validSession,
@@ -463,6 +519,7 @@ describe('AuthService', () => {
         userId: 1,
         email: 'test@example.com',
         role: 'USER',
+        sessionId: 'session-123',
       });
       mockPrismaService.session.findUnique.mockResolvedValue({
         ...validSession,
@@ -479,6 +536,7 @@ describe('AuthService', () => {
         userId: 1,
         email: 'test@example.com',
         role: 'USER',
+        sessionId: 'session-123',
       });
       mockPrismaService.session.findUnique.mockResolvedValue({
         ...validSession,
@@ -495,6 +553,7 @@ describe('AuthService', () => {
         userId: 1,
         email: 'test@example.com',
         role: 'USER',
+        sessionId: 'session-123',
       });
       mockPrismaService.session.findUnique.mockResolvedValue(validSession);
       mockJwtService.signAsync
@@ -506,6 +565,21 @@ describe('AuthService', () => {
         new UnauthorizedException('Refresh token already used'),
       );
     });
+    it('should reject refresh when login is no longer active', async () => {
+      mockJwtService.verifyAsync.mockResolvedValue({ userId: 1, email: 'test@example.com', role: 'USER', sessionId: 'session-123' });
+      mockPrismaService.session.findUnique.mockResolvedValue(validSession);
+      mockJwtService.signAsync.mockResolvedValueOnce('access').mockResolvedValueOnce('refresh');
+      mockLoginStatus.updateMany.mockResolvedValue({ count: 0 });
+      await expect(service.refresh(oldRefreshToken)).rejects.toThrow('Login expired or no longer active');
+      expect(mockPrismaService.session.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('should reject a token belonging to a different session', async () => {
+      mockJwtService.verifyAsync.mockResolvedValue({ userId: 1, email: 'test@example.com', role: 'USER', sessionId: 'different-session' });
+      mockPrismaService.session.findUnique.mockResolvedValue(validSession);
+      await expect(service.refresh(oldRefreshToken)).rejects.toThrow('Invalid refresh token');
+      expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
+    });
   });
 
   describe('logout', () => {
@@ -514,9 +588,10 @@ describe('AuthService', () => {
     it('should revoke the matching session', async () => {
       mockPrismaService.session.findUnique.mockResolvedValue({
         id: 'session-123',
+        userId: 1,
         revokedAt: null,
       });
-      mockPrismaService.session.update.mockResolvedValue({});
+      mockPrismaService.session.updateMany.mockResolvedValue({ count: 1 });
 
       const result = await service.logout(refreshToken);
 
@@ -524,8 +599,12 @@ describe('AuthService', () => {
       expect(mockPrismaService.session.findUnique).toHaveBeenCalledWith({
         where: { tokenHash: hashToken(refreshToken) },
       });
-      expect(mockPrismaService.session.update).toHaveBeenCalledWith({
-        where: { id: 'session-123' },
+      expect(mockLoginStatus.updateMany).toHaveBeenCalledWith({
+        where: { userId: 1, loginId: 'session-123', isActive: true },
+        data: { isActive: false, loginId: null, expiresAt: null },
+      });
+      expect(mockPrismaService.session.updateMany).toHaveBeenCalledWith({
+        where: { id: 'session-123', tokenHash: hashToken(refreshToken), revokedAt: null },
         data: { revokedAt: expect.any(Date) },
       });
     });
@@ -536,7 +615,7 @@ describe('AuthService', () => {
       await expect(service.logout(refreshToken)).rejects.toThrow(
         'Invalid refresh token',
       );
-      expect(mockPrismaService.session.update).not.toHaveBeenCalled();
+      expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
     });
 
     it('should throw when the session is already revoked', async () => {
@@ -548,7 +627,7 @@ describe('AuthService', () => {
       await expect(service.logout(refreshToken)).rejects.toThrow(
         'Invalid refresh token',
       );
-      expect(mockPrismaService.session.update).not.toHaveBeenCalled();
+      expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
     });
   });
 

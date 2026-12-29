@@ -4,6 +4,8 @@ import { TasksService } from './tasks.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TaskStatus } from '../generated/prisma/client';
 import { AuditAction } from '../generated/prisma/enums';
+import { RedisService } from '../redis/redis.service';
+import { getLoggerToken } from 'nestjs-pino';
 import { TaskSortBy } from './tasks.response';
 
 describe('TasksService', () => {
@@ -17,6 +19,21 @@ describe('TasksService', () => {
     },
     $transaction: jest.fn(),
   };
+
+  const mockRedisService = {
+    get: jest.fn(),
+    set: jest.fn(),
+    del: jest.fn(),
+  };
+
+  const mockLogger = {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  };
+
+  const cacheKey = 'tasks:user:1:task:10';
 
   const ownedTask = {
     id: 10,
@@ -51,12 +68,17 @@ describe('TasksService', () => {
   };
 
   beforeEach(async () => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
+    mockRedisService.get.mockResolvedValue(null);
+    mockRedisService.set.mockResolvedValue(true);
+    mockRedisService.del.mockResolvedValue(true);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         TasksService,
         { provide: PrismaService, useValue: mockPrismaService },
+        { provide: RedisService, useValue: mockRedisService },
+        { provide: getLoggerToken(TasksService.name), useValue: mockLogger },
       ],
     }).compile();
 
@@ -237,6 +259,7 @@ describe('TasksService', () => {
       );
 
       expect(result).toEqual({ success: true, data: updated });
+      expect(mockRedisService.del).toHaveBeenCalledWith(cacheKey);
       expect(tx.task.findFirst).toHaveBeenNthCalledWith(1, {
         where: { id: 10, userId: 1 },
       });
@@ -313,6 +336,7 @@ describe('TasksService', () => {
       await expect(
         service.updateTask(10, { title: 'x' }, 1, 1),
       ).rejects.toThrow('Task was already updated');
+      expect(mockRedisService.del).not.toHaveBeenCalled();
     });
 
     it('should throw when the task disappears after a successful update', async () => {
@@ -331,6 +355,23 @@ describe('TasksService', () => {
   });
 
   describe('deleteTask', () => {
+    it('should return success and warn when cache invalidation returns false', async () => {
+      createTx({
+        findFirst: jest.fn().mockResolvedValue(ownedTask),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      });
+      mockRedisService.del.mockResolvedValue(false);
+
+      await expect(service.deleteTask(10, 1, 1)).resolves.toEqual({
+        success: true,
+        data: null,
+      });
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        { taskId: 10, userId: 1 },
+        'Task cache invalidation failed',
+      );
+    });
+
     it('should delete an owned matching version and audit with null taskId', async () => {
       const tx = createTx({
         findFirst: jest.fn().mockResolvedValue(ownedTask),
@@ -340,6 +381,7 @@ describe('TasksService', () => {
       const result = await service.deleteTask(10, 1, 1);
 
       expect(result).toEqual({ success: true, data: null });
+      expect(mockRedisService.del).toHaveBeenCalledWith(cacheKey);
       expect(tx.task.deleteMany).toHaveBeenCalledWith({
         where: { id: 10, userId: 1, version: 1 },
       });
@@ -381,16 +423,43 @@ describe('TasksService', () => {
       await expect(service.deleteTask(10, 1, 1)).rejects.toThrow(
         'Task was already deleted',
       );
+      expect(mockRedisService.del).not.toHaveBeenCalled();
     });
   });
 
   describe('getTaskById', () => {
-    it('should return an owned task', async () => {
+    it('should return a cached task without querying PostgreSQL', async () => {
+      mockRedisService.get.mockResolvedValue(ownedTask);
+
+      const result = await service.getTaskById(10, 1);
+
+      expect(result).toEqual({ success: true, data: ownedTask });
+      expect(mockRedisService.get).toHaveBeenCalledWith(cacheKey);
+      expect(mockPrismaService.task.findFirst).not.toHaveBeenCalled();
+      expect(mockRedisService.set).not.toHaveBeenCalled();
+    });
+
+    it('should isolate cache keys by authenticated user', async () => {
+      mockPrismaService.task.findFirst.mockResolvedValue(null);
+
+      await expect(service.getTaskById(10, 2)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      expect(mockRedisService.get).toHaveBeenCalledWith('tasks:user:2:task:10');
+      expect(mockPrismaService.task.findFirst).toHaveBeenCalledWith({
+        where: { id: 10, userId: 2 },
+      });
+      expect(mockRedisService.set).not.toHaveBeenCalled();
+    });
+
+    it('should return an owned task on a cache miss and populate Redis', async () => {
       mockPrismaService.task.findFirst.mockResolvedValue(ownedTask);
 
       const result = await service.getTaskById(10, 1);
 
       expect(result).toEqual({ success: true, data: ownedTask });
+      expect(mockRedisService.get).toHaveBeenCalledWith(cacheKey);
+      expect(mockRedisService.set).toHaveBeenCalledWith(cacheKey, ownedTask);
       expect(mockPrismaService.task.findFirst).toHaveBeenCalledWith({
         where: { id: 10, userId: 1 },
       });
